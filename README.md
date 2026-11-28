@@ -65,7 +65,7 @@ Every push to `main` runs `.github/workflows/build-windows.yml` on a GitHub-host
 2. runs the frontend (Vitest) and backend (`cargo test`) test suites
 3. builds the app and the NSIS installer (x64)
 4. **smoke-tests the installer on Windows**: silent install, launch, waits for the prayer schedule to load from the live API, checks the autostart registry entry and single-instance behaviour, and takes a screenshot
-5. uploads the artifacts **`NamozWidget-Setup`** (the `.exe` plus a SHA-256 file), **`NamozWidget-Source`** (source ZIP) and **`smoke-test`** (screenshot and log)
+5. uploads the artifacts **`NamozWidget-Installer`** (`NamozWidget-Setup.exe` plus a SHA-256 file), **`NamozWidget-NSIS-Output`** (raw Tauri NSIS output folder), **`NamozWidget-Source`** (source ZIP) and **`smoke-test`** (screenshot and log)
 
 To download: repository → **Actions** → *Build Windows Installer* → the latest green run → **Artifacts**. GitHub delivers artifacts as `.zip` files; unzip to get `NamozWidget-Setup.exe`.
 

@@ -82,6 +82,36 @@ jobs:
           "Installer: $size MB, SHA256 $hash"
           "### Namoz Widget installer`n- Size: $size MB`n- SHA256: ``$hash``" >> $env:GITHUB_STEP_SUMMARY
 
+      - name: Package source code
+        shell: pwsh
+        run: git archive --format=zip --prefix=NamozWidget/ -o out/NamozWidget-Source.zip HEAD
+
+      # Uploads happen BEFORE the smoke tests, so the installer is always
+      # downloadable once it has been built. A failing smoke test still fails
+      # the job (red run), it just no longer hides the installer.
+      - name: Upload installer (NamozWidget-Installer)
+        uses: actions/upload-artifact@v4
+        with:
+          name: NamozWidget-Installer
+          path: |
+            out/NamozWidget-Setup.exe
+            out/NamozWidget-Setup.exe.sha256
+          if-no-files-found: error
+
+      - name: Upload raw NSIS output directory
+        uses: actions/upload-artifact@v4
+        with:
+          name: NamozWidget-NSIS-Output
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/
+          if-no-files-found: error
+
+      - name: Upload source code
+        uses: actions/upload-artifact@v4
+        with:
+          name: NamozWidget-Source
+          path: out/NamozWidget-Source.zip
+          if-no-files-found: error
+
       # ---- Smoke test: really install and run the app on Windows ----
       - name: Smoke test - silent install
         shell: pwsh
@@ -146,26 +176,6 @@ jobs:
           Copy-Item "$env:LOCALAPPDATA\uz.namozwidget.app\logs\namoz-widget.log" smoke/ -ErrorAction SilentlyContinue
           Get-Process NamozWidget -ErrorAction SilentlyContinue | Stop-Process -Force
 
-      - name: Package source code
-        shell: pwsh
-        run: git archive --format=zip --prefix=NamozWidget/ -o out/NamozWidget-Source.zip HEAD
-
-      - name: Upload installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: NamozWidget-Setup
-          path: |
-            out/NamozWidget-Setup.exe
-            out/NamozWidget-Setup.exe.sha256
-          if-no-files-found: error
-
-      - name: Upload source code
-        uses: actions/upload-artifact@v4
-        with:
-          name: NamozWidget-Source
-          path: out/NamozWidget-Source.zip
-          if-no-files-found: error
-
       - name: Upload smoke-test evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -188,6 +198,6 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            dl/NamozWidget-Setup/NamozWidget-Setup.exe
-            dl/NamozWidget-Setup/NamozWidget-Setup.exe.sha256
+            dl/NamozWidget-Installer/NamozWidget-Setup.exe
+            dl/NamozWidget-Installer/NamozWidget-Setup.exe.sha256
             dl/NamozWidget-Source/NamozWidget-Source.zip
