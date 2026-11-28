@@ -1,0 +1,190 @@
+name: Build Windows Installer
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, test & package (x64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      TARGET: x86_64-pc-windows-msvc
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust (stable, MSVC x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Check WebView2 runtime
+        shell: pwsh
+        run: |
+          $keys = @(
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+            'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          )
+          $v = $keys | ForEach-Object { (Get-ItemProperty $_ -ErrorAction SilentlyContinue).pv } | Select-Object -First 1
+          if ($v) { "WebView2 runtime: $v" } else {
+            "WebView2 runtime missing - installing"
+            Invoke-WebRequest https://go.microsoft.com/fwlink/p/?LinkId=2124703 -OutFile MicrosoftEdgeWebview2Setup.exe
+            Start-Process .\MicrosoftEdgeWebview2Setup.exe -ArgumentList '/silent','/install' -Wait
+          }
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Frontend tests (Vitest)
+        run: npm test
+
+      - name: Backend tests (cargo test)
+        working-directory: src-tauri
+        run: cargo test --target ${{ env.TARGET }}
+
+      - name: Build Tauri app and NSIS installer
+        run: npx tauri build --target ${{ env.TARGET }} --bundles nsis
+
+      - name: Collect installer as NamozWidget-Setup.exe
+        id: collect
+        shell: pwsh
+        run: |
+          $dir = "src-tauri/target/$env:TARGET/release/bundle/nsis"
+          $setup = Get-ChildItem $dir -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw "No NSIS installer found in $dir" }
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item $setup.FullName out/NamozWidget-Setup.exe
+          $hash = (Get-FileHash out/NamozWidget-Setup.exe -Algorithm SHA256).Hash
+          "$hash  NamozWidget-Setup.exe" | Out-File -Encoding ascii out/NamozWidget-Setup.exe.sha256
+          $size = [math]::Round((Get-Item out/NamozWidget-Setup.exe).Length / 1MB, 2)
+          "Installer: $size MB, SHA256 $hash"
+          "### Namoz Widget installer`n- Size: $size MB`n- SHA256: ``$hash``" >> $env:GITHUB_STEP_SUMMARY
+
+      # ---- Smoke test: really install and run the app on Windows ----
+      - name: Smoke test - silent install
+        shell: pwsh
+        run: |
+          $p = Start-Process out/NamozWidget-Setup.exe -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exit code $($p.ExitCode)" }
+          $candidates = @("$env:LOCALAPPDATA\Namoz Widget", "$env:LOCALAPPDATA\Programs\Namoz Widget", "$env:ProgramFiles\Namoz Widget")
+          $exe = $candidates | ForEach-Object { Get-ChildItem $_ -Filter NamozWidget.exe -ErrorAction SilentlyContinue } | Select-Object -First 1
+          if (-not $exe) { throw "NamozWidget.exe not found after install" }
+          "Installed to: $($exe.FullName)"
+          "EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+
+      - name: Smoke test - launch, schedule, autostart, single instance
+        shell: pwsh
+        run: |
+          Start-Process $env:EXE
+          $log = "$env:LOCALAPPDATA\uz.namozwidget.app\logs\namoz-widget.log"
+          $ready = $false
+          for ($i = 0; $i -lt 45; $i++) {
+            Start-Sleep -Seconds 2
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern 'Prayer schedule ready' -Quiet)) { $ready = $true; break }
+          }
+          Start-Sleep -Seconds 3
+          if (Test-Path $log) { "----- app log -----"; Get-Content $log }
+          $procs = @(Get-Process NamozWidget -ErrorAction SilentlyContinue)
+          if ($procs.Count -ne 1) { throw "Expected 1 running NamozWidget process, found $($procs.Count)" }
+          if (-not (Select-String -Path $log -Pattern 'Namoz Widget .* starting' -Quiet)) { throw "Startup line missing from log" }
+          if (-not $ready) { throw "Prayer schedule was not built within 90 s" }
+
+          # Windows startup registration (enabled by default)
+          $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $entry = $run.PSObject.Properties | Where-Object { "$($_.Value)" -like '*NamozWidget.exe*' }
+          if (-not $entry) { throw "Autostart Run-key entry not found" }
+          "Autostart entry: $($entry.Name) = $($entry.Value)"
+
+          # Single instance: a second launch must exit and keep one process
+          $second = Start-Process $env:EXE -PassThru
+          if (-not $second.WaitForExit(20000)) { throw "Second instance did not exit" }
+          Start-Sleep -Seconds 2
+          $procs = @(Get-Process NamozWidget -ErrorAction SilentlyContinue)
+          if ($procs.Count -ne 1) { throw "Single-instance check failed: $($procs.Count) processes" }
+          "Single instance OK"
+
+          # Persisted state
+          Get-Content "$env:APPDATA\uz.namozwidget.app\settings.json"
+
+      - name: Smoke test - screenshot
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          New-Item -ItemType Directory -Force smoke | Out-Null
+          $bmp.Save("smoke/desktop.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          Copy-Item "$env:LOCALAPPDATA\uz.namozwidget.app\logs\namoz-widget.log" smoke/ -ErrorAction SilentlyContinue
+          Get-Process NamozWidget -ErrorAction SilentlyContinue | Stop-Process -Force
+
+      - name: Package source code
+        shell: pwsh
+        run: git archive --format=zip --prefix=NamozWidget/ -o out/NamozWidget-Source.zip HEAD
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: NamozWidget-Setup
+          path: |
+            out/NamozWidget-Setup.exe
+            out/NamozWidget-Setup.exe.sha256
+          if-no-files-found: error
+
+      - name: Upload source code
+        uses: actions/upload-artifact@v4
+        with:
+          name: NamozWidget-Source
+          path: out/NamozWidget-Source.zip
+          if-no-files-found: error
+
+      - name: Upload smoke-test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-test
+          path: smoke/
+          if-no-files-found: ignore
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dl
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dl/NamozWidget-Setup/NamozWidget-Setup.exe
+            dl/NamozWidget-Setup/NamozWidget-Setup.exe.sha256
+            dl/NamozWidget-Source/NamozWidget-Source.zip
