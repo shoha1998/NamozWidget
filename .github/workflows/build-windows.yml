@@ -114,8 +114,11 @@ jobs:
           # Windows startup registration (enabled by default)
           $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
           $entry = $run.PSObject.Properties | Where-Object { "$($_.Value)" -like '*NamozWidget.exe*' }
-          if (-not $entry) { throw "Autostart Run-key entry not found" }
-          "Autostart entry: $($entry.Name) = $($entry.Value)"
+          if (-not $entry) { throw "Autostart entry not found in HKCU Run key" }
+          "Autostart entry (current user): $($entry.Name) = $($entry.Value)"
+          # Must never register machine-wide, even when run elevated (as on this runner)
+          $hklm = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
+          if ($hklm -and ($hklm.PSObject.Properties | Where-Object { "$($_.Value)" -like '*NamozWidget.exe*' })) { throw "Unexpected machine-wide (HKLM) autostart entry" }
 
           # Single instance: a second launch must exit and keep one process
           $second = Start-Process $env:EXE -PassThru

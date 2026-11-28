@@ -11,7 +11,6 @@ use crate::state::{AppState, Status};
 use crate::window;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_autostart::ManagerExt;
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> Settings {
@@ -26,18 +25,6 @@ pub fn get_snapshot(state: State<'_, AppState>) -> Option<Snapshot> {
 #[tauri::command]
 pub fn get_status(state: State<'_, AppState>) -> Status {
     state.status.lock().unwrap().clone()
-}
-
-pub fn apply_autostart(app: &AppHandle, enabled: bool) {
-    let al = app.autolaunch();
-    // Re-enabling refreshes the registered path (e.g. after an update).
-    let r = if enabled { al.enable() } else { al.disable() };
-    if let Err(e) = r {
-        // Disabling when not registered reports an error on some platforms.
-        if enabled {
-            log::error!("failed to update autostart: {e}");
-        }
-    }
 }
 
 #[tauri::command]
@@ -58,7 +45,7 @@ pub async fn save_settings(app: AppHandle, settings: Settings) -> AppResult<Sett
     st.save_settings(&new);
 
     if old.autostart != new.autostart {
-        apply_autostart(&app, new.autostart);
+        crate::autostart::apply(&app, new.autostart);
     }
     if old.widget_size != new.widget_size || old.always_on_top != new.always_on_top || old.minimize_to_tray != new.minimize_to_tray {
         window::apply_window_settings(&app, &new);
@@ -164,6 +151,6 @@ pub fn app_info(app: AppHandle) -> AppInfo {
         version: app.package_info().version.to_string(),
         log_dir: app.path().app_log_dir().map(|p| p.display().to_string()).unwrap_or_default(),
         data_dir: app.path().app_data_dir().map(|p| p.display().to_string()).unwrap_or_default(),
-        autostart_registered: app.autolaunch().is_enabled().unwrap_or(false),
+        autostart_registered: crate::autostart::is_enabled(&app),
     }
 }

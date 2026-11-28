@@ -1,5 +1,6 @@
 //! Namoz Widget — Rust backend entry point.
 
+mod autostart;
 mod commands;
 mod core;
 mod error;
@@ -20,7 +21,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{App, Manager};
-use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
@@ -69,7 +69,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // Windows startup: keep the Run-key entry in sync with the setting.
-    commands::apply_autostart(&handle, settings.autostart);
+    autostart::apply(&handle, settings.autostart);
 
     window::apply_window_settings(&handle, &settings);
     window::restore_position(&handle, &settings);
@@ -100,7 +100,6 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--autostart"])))
         .setup(setup)
         .on_window_event(window::on_window_event)
         .invoke_handler(tauri::generate_handler![
