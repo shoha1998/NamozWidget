@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- macOS menu-bar template icon: shapes only, black on transparent. -->
+  <defs>
+    <mask id="c">
+      <rect width="1024" height="1024" fill="black"/>
+      <circle cx="455" cy="560" r="380" fill="white"/>
+      <circle cx="610" cy="450" r="322" fill="black"/>
+    </mask>
+  </defs>
+  <rect width="1024" height="1024" fill="#000" mask="url(#c)"/>
+  <path d="M760 150 L796 258 L904 294 L796 330 L760 438 L724 330 L616 294 L724 258 Z" fill="#000"/>
+</svg>

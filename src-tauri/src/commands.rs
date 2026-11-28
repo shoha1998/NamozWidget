@@ -143,6 +143,10 @@ pub struct AppInfo {
     log_dir: String,
     data_dir: String,
     autostart_registered: bool,
+    /// "windows", "macos" or "linux".
+    platform: String,
+    /// Why autostart could not be registered from the current location, if so.
+    autostart_blocked: Option<String>,
 }
 
 #[tauri::command]
@@ -152,5 +156,7 @@ pub fn app_info(app: AppHandle) -> AppInfo {
         log_dir: app.path().app_log_dir().map(|p| p.display().to_string()).unwrap_or_default(),
         data_dir: app.path().app_data_dir().map(|p| p.display().to_string()).unwrap_or_default(),
         autostart_registered: crate::autostart::is_enabled(&app),
+        platform: std::env::consts::OS.to_string(),
+        autostart_blocked: crate::autostart::blocked_reason().map(str::to_string),
     }
 }

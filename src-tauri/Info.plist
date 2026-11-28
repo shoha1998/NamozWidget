@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Merged into the generated NamozWidget.app/Contents/Info.plist (macOS only).
+  Intentionally minimal: location is approximate IP geolocation (no CoreLocation,
+  so no NSLocation* usage strings), the app is not sandboxed (outbound HTTPS needs
+  no entitlement), notifications need no Info.plist key, and the login item uses
+  SMAppService / a LaunchAgent (no Apple Events, so no NSAppleEventsUsageDescription).
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key>
+  <string>Namoz Widget</string>
+  <key>LSMultipleInstancesProhibited</key>
+  <true/>
+</dict>
+</plist>

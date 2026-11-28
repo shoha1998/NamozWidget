@@ -34,7 +34,20 @@ pub fn apply_window_settings(app: &AppHandle, s: &Settings) {
     let _ = w.set_always_on_top(s.always_on_top);
     // With minimize-to-tray the tray icon is the entry point, so keep the
     // taskbar clean; otherwise show a normal taskbar button.
+    #[cfg(not(target_os = "macos"))]
     let _ = w.set_skip_taskbar(s.minimize_to_tray);
+    #[cfg(target_os = "macos")]
+    {
+        // macOS has no taskbar. With minimize-to-tray the widget behaves like a
+        // menu-bar utility (no Dock icon); otherwise it is a regular Dock app.
+        let policy = if s.minimize_to_tray { tauri::ActivationPolicy::Accessory } else { tauri::ActivationPolicy::Regular };
+        if let Err(e) = app.set_activation_policy(policy) {
+            log::warn!("could not set activation policy: {e}");
+        }
+        // A floating widget that is "always on top" should also follow the user
+        // across desktop Spaces (including next to full-screen apps).
+        let _ = w.set_visible_on_all_workspaces(s.always_on_top);
+    }
 }
 
 /// Pure geometry: is a window at (x, y, w, h) reachable on any of the given
@@ -193,9 +206,27 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
                 toggle_window(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
+    // macOS menu bar: a monochrome template image that adapts to light/dark bars.
+    #[cfg(target_os = "macos")]
+    let mut have_icon = match tauri::image::Image::from_bytes(include_bytes!("../icons/tray-macos.png")) {
+        Ok(img) => {
+            builder = builder.icon(img).icon_as_template(true);
+            true
+        }
+        Err(e) => {
+            log::warn!("template tray icon unavailable: {e}");
+            false
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut have_icon = false;
+    if !have_icon {
+        if let Some(icon) = app.default_window_icon() {
+            builder = builder.icon(icon.clone());
+            have_icon = true;
+        }
     }
+    let _ = have_icon;
     builder.build(app)?;
     Ok(())
 }

@@ -1,8 +1,10 @@
 # Namoz Widget
 
-A lightweight Windows 10/11 desktop widget showing the five daily Islamic prayer times, a live clock, a countdown to the next prayer, and **one native notification 5 minutes before each obligatory prayer**. Dark Emerald design, available in Uzbek (default), Russian and English.
+A lightweight Windows 10/11 and macOS desktop widget showing the five daily Islamic prayer times, a live clock, a countdown to the next prayer, and **one native notification 5 minutes before each obligatory prayer**. Dark Emerald design, available in Uzbek (default), Russian and English.
 
-Built with **Tauri 2** (Rust backend) and **React + TypeScript + Vite**. The installer is about 5 MB and the app uses the WebView2 runtime that ships with Windows.
+Built with **Tauri 2** (Rust backend) and **React + TypeScript + Vite**. The Windows installer is about 5 MB and uses the WebView2 runtime that ships with Windows. The macOS version is built separately for Apple Silicon and Intel Macs and uses the system WebKit.
+
+> **macOS status:** the macOS build is configured and its CI workflow is ready, but it has not yet been built or launch-tested on a real Mac. See *Install on macOS* below.
 
 ---
 
@@ -37,6 +39,25 @@ Built with **Tauri 2** (Rust backend) and **React + TypeScript + Vite**. The ins
 3. O'rnatilgach vidjet ekranning o'ng yuqori burchagida paydo bo'ladi, belgisi tizim tepsisida (soat yonida) turadi.
 4. Sozlamalar (⚙) orqali shahar, hisoblash usuli, Hanafiy/Shofeiy, vaqtni tuzatish va bildirishnomalarni sozlang.
 
+## Install on macOS (Apple Silicon and Intel)
+
+Requires macOS 10.15 Catalina or newer.
+
+1. Download the build for your Mac. Not sure which? Apple menu → **About This Mac**: "Chip: Apple M…" means Apple Silicon, "Processor: Intel…" means Intel.
+   * **Apple Silicon (M1–M4…)**: artifact **`NamozWidget-macOS-AppleSilicon`**
+   * **Intel**: artifact **`NamozWidget-macOS-Intel`**
+
+   Each artifact is a `.zip` containing `NamozWidget-macOS.dmg`, `NamozWidget.app.zip` (the bare app) and `SHA256SUMS.txt`.
+2. Open the DMG and drag **NamozWidget** onto **Applications**. Start it from Applications, not from inside the DMG; *Open at login* only works from Applications.
+3. The first time, macOS may say the app "cannot be opened because Apple cannot check it for malicious software". This happens when the build is not notarized with an Apple Developer ID. Open **System Settings → Privacy & Security**, scroll to the message about NamozWidget, and click **Open Anyway**. On macOS 14 and older you can also right-click the app and choose **Open**.
+4. The widget appears at the top-right, and a crescent icon appears in the **menu bar**. With *Hide to the menu bar* on (the default), the app has no Dock icon.
+5. Open **Settings → Notifications → Send test notification**. macOS asks whether to allow notifications from Namoz Widget. Choose **Allow**. You can change this later in **System Settings → Notifications → Namoz Widget**.
+6. *Open at login* is on by default. On macOS 13+ NamozWidget appears in **System Settings → General → Login Items**. On older versions it uses a per-user LaunchAgent.
+
+No location permission is requested: the city is found from the internet connection (approximate IP location), and you can always pick it manually.
+
+**Uninstall:** quit from the menu-bar icon, turn off *Open at login* in Settings (or remove it in Login Items), then move NamozWidget from Applications to the Bin.
+
 ---
 
 ## How to test it after installing
@@ -50,7 +71,8 @@ Built with **Tauri 2** (Rust backend) and **React + TypeScript + Vite**. The ins
 | Language | Click **UZ** in the header and choose RU/EN. Everything, including the tray menu and notifications, switches immediately |
 | Location | Settings → City shows *Detected automatically*. Search a city to switch to manual mode. Toggle *Automatic location* to go back |
 | Offline | Disconnect from the internet and restart the app. The schedule still shows ("from saved schedule") |
-| Startup | Restart Windows. The widget starts by itself. You can toggle this in **Settings → Windows** or in Task Manager → Startup apps |
+| Startup | Restart Windows. The widget starts by itself. You can toggle this in **Settings → Windows** or in Task Manager → Startup apps. On macOS, log out and back in. Toggle *Open at login* in **Settings → macOS** or System Settings → General → Login Items |
+| Always on top (macOS) | Enable *Always on top*. The widget stays above other windows and follows you to every desktop Space, including next to full-screen apps |
 | Position | Drag the widget, quit from the tray menu, start it again. It opens in the same place |
 
 ---
@@ -73,6 +95,17 @@ To publish a permanent download link, push a tag such as `v1.0.0`. The workflow 
 
 You can also start a build manually: Actions → *Build Windows Installer* → **Run workflow**.
 
+**macOS:** every push to `main` (and *Run workflow*) also runs `.github/workflows/build-macos.yml`. It builds on two GitHub-hosted runners in parallel: **macos-15** (Apple Silicon, `aarch64-apple-darwin`) and **macos-15-intel** (Intel, `x86_64-apple-darwin`).
+
+Each job:
+
+1. runs both test suites and builds `NamozWidget.app` + DMG
+2. verifies the CPU architecture, the Info.plist, the signature, and that the DMG is valid, non-empty and contains the app
+3. uploads **`NamozWidget-macOS-AppleSilicon`** / **`NamozWidget-macOS-Intel`** (DMG, zipped `.app`, `SHA256SUMS.txt`) *before* the smoke tests
+4. installs from the DMG into /Applications, launches the app, waits for the live prayer schedule, and checks the login item, single-instance behaviour and that settings persist across a restart. Logs and a screenshot go to `smoke-test-macos-<arch>`
+
+Builds are **unsigned testing builds**: ad-hoc signature only, no Apple Developer ID. Optional Developer ID signing and notarization turn on automatically when these repository secrets exist: `APPLE_CERTIFICATE` (base64 .p12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific password), `APPLE_TEAM_ID`. Without them the app is ad-hoc signed.
+
 ### Locally (optional, for developers)
 
 Requirements: Node.js 20+, Rust stable, and on Windows the "Desktop development with C++" workload (MSVC). See https://tauri.app/start/prerequisites/.
@@ -82,10 +115,15 @@ npm ci
 npm test                         # frontend unit tests
 cd src-tauri && cargo test && cd ..   # backend unit tests
 npm run tauri dev                # run with hot reload
-npm run tauri build -- --bundles nsis   # build the installer
+npm run tauri build -- --bundles nsis   # Windows installer
+# macOS (on a Mac with Xcode command line tools):
+rustup target add aarch64-apple-darwin      # or x86_64-apple-darwin on Intel
+npm run tauri build -- --target aarch64-apple-darwin --bundles app,dmg
 ```
 
-The installer appears in `src-tauri/target/release/bundle/nsis/`.
+The Windows installer appears in `src-tauri/target/release/bundle/nsis/`. The macOS app and DMG appear in `src-tauri/target/<target>/release/bundle/{macos,dmg}/`.
+
+macOS-only settings live in `src-tauri/tauri.macos.conf.json`, which Tauri merges only when building for macOS: bundle name `NamozWidget`, identifier `uz.namozwidget.widget`, `app` + `dmg` targets, `icon.icns`, minimum macOS 10.15. The extra Info.plist keys are in `src-tauri/Info.plist`.
 
 ---
 
@@ -108,10 +146,13 @@ src-tauri/src/               Rust backend
   location.rs                IP geolocation providers + city search
   notifier.rs                Native notifications + persisted duplicate log
   settings.rs                Settings model, validation, atomic persistence
-  window.rs                  Window position/size/on-screen clamping, tray, close-to-tray
+  window.rs                  Window position/size/on-screen clamping, tray, close-to-tray (macOS: menu-bar mode, all Spaces)
+  autostart.rs               Windows Run key (current user) / macOS Login Item (SMAppService) or LaunchAgent
   commands.rs                IPC commands for the UI
   i18n.rs                    Notification and tray strings
 .github/workflows/build-windows.yml
+.github/workflows/build-macos.yml
+src-tauri/tauri.macos.conf.json, src-tauri/Info.plist   macOS-only bundle settings
 ```
 
 ### Where data is stored
@@ -122,6 +163,9 @@ src-tauri/src/               Rust backend
 | Prayer cache | `%LOCALAPPDATA%\uz.namozwidget.app\prayer_*.json` |
 | Sent-reminder log | `%APPDATA%\uz.namozwidget.app\notifications.json` |
 | Log file | `%LOCALAPPDATA%\uz.namozwidget.app\logs\namoz-widget.log` |
+| macOS settings, reminder log | `~/Library/Application Support/uz.namozwidget.widget/` |
+| macOS prayer cache | `~/Library/Caches/uz.namozwidget.widget/` |
+| macOS log file | `~/Library/Logs/uz.namozwidget.widget/namoz-widget.log` |
 
 The exact log folder is also shown in **Settings → About**.
 
@@ -147,6 +191,10 @@ The exact log folder is also shown in **Settings → About**.
 | Times differ from my mosque | Try another calculation method (e.g. *Muslim World League*, *Muslims of Russia*, *Diyanet*), check Hanafi/Shafi'i, then fine-tune with per-prayer minute adjustments |
 | Doesn't start with Windows | Settings → Windows → *Start with Windows* on, and check Task Manager → Startup apps that *Namoz Widget* is enabled |
 | Blank window on old Windows 10 | Install the Microsoft Edge WebView2 Runtime from https://developer.microsoft.com/microsoft-edge/webview2/ |
+| macOS: "cannot be opened" / "unidentified developer" | System Settings → Privacy & Security → **Open Anyway** (once). If macOS says the app is "damaged", the download was quarantined while unsigned. Run `xattr -dr com.apple.quarantine /Applications/NamozWidget.app` in Terminal, then open it again |
+| macOS: no notifications | System Settings → Notifications → *Namoz Widget* → Allow Notifications, and check Focus is off. Then use **Send test notification** |
+| macOS: Open at login does nothing | The app must run from /Applications (not the DMG). Check System Settings → General → Login Items that *NamozWidget* is allowed |
+| macOS: widget not visible over a full-screen app | Turn on *Always on top*. The widget then joins every Space |
 | Anything else | Send the log file (path in Settings → About) |
 
 ---

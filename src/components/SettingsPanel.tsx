@@ -110,6 +110,7 @@ function Panel({ settings, snapshot, onClose, onSaved, draft, setDraft }: Props 
   };
 
   const loc = draft.location;
+  const isMac = info?.platform === "macos";
   return (
     <div className="settings" role="dialog" aria-label={t("settings")}>
       <div className="settings-head">
@@ -205,13 +206,24 @@ function Panel({ settings, snapshot, onClose, onSaved, draft, setDraft }: Props 
           <button className="btn ghost small" onClick={testNotif}>
             <BellIcon width={14} height={14} /> {t("testNotif")}
           </button>
+          {isMac && <p className="note">{t("notifHint.mac")}</p>}
         </Section>
 
-        <Section title={t("sec.windows")}>
-          <Toggle checked={draft.autostart} onChange={(v) => set("autostart", v)} label={t("autostart")} />
+        <Section title={isMac ? t("sec.windows.mac") : t("sec.windows")}>
+          <Toggle
+            checked={draft.autostart}
+            onChange={(v) => set("autostart", v)}
+            label={isMac ? t("autostart.mac") : t("autostart")}
+            hint={isMac && info?.autostartBlocked ? t("autostartMove.mac") : undefined}
+          />
           <Toggle checked={draft.alwaysOnTop} onChange={(v) => set("alwaysOnTop", v)} label={t("alwaysOnTop")} />
           <Toggle checked={draft.rememberPosition} onChange={(v) => set("rememberPosition", v)} label={t("rememberPosition")} />
-          <Toggle checked={draft.minimizeToTray} onChange={(v) => set("minimizeToTray", v)} label={t("minimizeToTray")} hint={t("minimizeToTrayHint")} />
+          <Toggle
+            checked={draft.minimizeToTray}
+            onChange={(v) => set("minimizeToTray", v)}
+            label={isMac ? t("minimizeToTray.mac") : t("minimizeToTray")}
+            hint={isMac ? t("minimizeToTrayHint.mac") : t("minimizeToTrayHint")}
+          />
         </Section>
 
         <Section title={t("sec.about")}>

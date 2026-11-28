@@ -117,6 +117,13 @@ pub fn run() {
             commands::test_notification,
             commands::app_info,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Namoz Widget");
+        .build(tauri::generate_context!())
+        .expect("error while building Namoz Widget")
+        .run(|_app, _event| {
+            // macOS: clicking the Dock icon (when the widget is hidden) shows it.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                window::show_window(_app);
+            }
+        });
 }

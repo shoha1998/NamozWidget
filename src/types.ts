@@ -82,6 +82,8 @@ export interface AppInfo {
   logDir: string;
   dataDir: string;
   autostartRegistered: boolean;
+  platform: string; // "windows" | "macos" | "linux"
+  autostartBlocked: string | null;
 }
 
 export interface AppErrorPayload {

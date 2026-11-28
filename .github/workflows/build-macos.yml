@@ -1,0 +1,270 @@
+name: Build macOS Installer
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: macOS ${{ matrix.label }} (${{ matrix.arch }})
+    strategy:
+      # Let both architectures finish so each result is visible on its own.
+      fail-fast: false
+      matrix:
+        include:
+          - label: Apple Silicon
+            runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+            artifact: NamozWidget-macOS-AppleSilicon
+          - label: Intel
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+            artifact: NamozWidget-macOS-Intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      APP_ID: uz.namozwidget.widget
+      BUNDLE_DIR: src-tauri/target/${{ matrix.target }}/release/bundle
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Runner and Xcode tools
+        run: |
+          sw_vers
+          echo "CPU: $(uname -m)"
+          xcode-select -p
+          xcodebuild -version
+          clang --version | head -1
+          # Tauri on macOS needs only the Xcode command line tools (preinstalled
+          # on GitHub runners); WebKit is part of the OS.
+          [ "$(uname -m)" = "${{ matrix.arch }}" ] || { echo "::error::runner CPU is $(uname -m), expected ${{ matrix.arch }}"; exit 1; }
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust (stable) with ${{ matrix.target }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - name: Install npm dependencies (lockfile)
+        run: npm ci
+
+      - name: Frontend tests (Vitest)
+        run: npm test
+
+      - name: Backend tests (cargo test)
+        working-directory: src-tauri
+        run: cargo test
+
+      # Unsigned testing build by default: the app is only ad-hoc signed
+      # (signingIdentity "-", required for Apple Silicon binaries to run).
+      # Developer ID signing + notarization switch on automatically once the
+      # repository has these secrets; nothing is invented here.
+      - name: Configure optional Apple signing & notarization
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
+            if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+              for v in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
+              echo "SIGNING=developer-id+notarized" >> "$GITHUB_ENV"
+            else
+              echo "SIGNING=developer-id" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "No Apple Developer secrets: unsigned testing build (ad-hoc signature only)"
+            echo "SIGNING=unsigned (ad-hoc)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build NamozWidget.app and DMG
+        run: npx tauri build --target ${{ matrix.target }} --bundles app,dmg
+
+      - name: Verify .app and .dmg
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          APP="$BUNDLE_DIR/macos/NamozWidget.app"
+          [ -d "$APP" ] || { ls -R "$BUNDLE_DIR" | head -60; fail "NamozWidget.app was not produced"; }
+          BIN="$APP/Contents/MacOS/NamozWidget"
+          [ -x "$BIN" ] || fail "app executable missing"
+
+          # Correct CPU architecture
+          ARCHS="$(lipo -archs "$BIN")"; file "$BIN"
+          echo "Architectures: $ARCHS"
+          [ "$ARCHS" = "${{ matrix.arch }}" ] || fail "expected ${{ matrix.arch }}, binary is '$ARCHS'"
+
+          # Info.plist
+          PL="$APP/Contents/Info.plist"; plutil -lint "$PL"
+          get() { /usr/libexec/PlistBuddy -c "Print :$1" "$PL"; }
+          [ "$(get CFBundleIdentifier)" = "$APP_ID" ] || fail "bundle id is $(get CFBundleIdentifier)"
+          [ "$(get CFBundleExecutable)" = "NamozWidget" ] || fail "wrong executable name"
+          [ "$(get LSMinimumSystemVersion)" = "10.15" ] || fail "wrong minimum macOS"
+          [ "$(get LSMultipleInstancesProhibited)" = "true" ] || fail "LSMultipleInstancesProhibited missing"
+          ICON="$(get CFBundleIconFile)"; [ -f "$APP/Contents/Resources/${ICON%.icns}.icns" ] || fail "app icon missing"
+          if /usr/libexec/PlistBuddy -c "Print" "$PL" | grep -E "NSLocation|NSAppleEvents"; then fail "unexpected permission keys"; fi
+          echo "Bundle: $(get CFBundleIdentifier) v$(get CFBundleShortVersionString), display name '$(get CFBundleDisplayName)', icon $ICON"
+
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv "$APP" 2>&1 | grep -E "Identifier|Signature|TeamIdentifier|flags" || true
+          echo "Signing: $SIGNING"
+
+          # DMG exists, is not empty, is a valid image and contains the app
+          DMG="$(ls "$BUNDLE_DIR"/dmg/*.dmg 2>/dev/null | head -1)"
+          [ -n "$DMG" ] && [ -f "$DMG" ] || fail "no DMG was produced"
+          BYTES=$(stat -f%z "$DMG"); echo "DMG: $DMG ($BYTES bytes)"
+          [ "$BYTES" -gt 1000000 ] || fail "DMG is suspiciously small ($BYTES bytes)"
+          hdiutil verify "$DMG"
+          MNT="$(mktemp -d)"
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MNT"
+          ls -la "$MNT"
+          [ -x "$MNT/NamozWidget.app/Contents/MacOS/NamozWidget" ] || { hdiutil detach "$MNT"; fail "DMG does not contain NamozWidget.app"; }
+          [ "$(lipo -archs "$MNT/NamozWidget.app/Contents/MacOS/NamozWidget")" = "${{ matrix.arch }}" ] || { hdiutil detach "$MNT"; fail "DMG app has the wrong architecture"; }
+          hdiutil detach "$MNT"
+
+      - name: Package artifacts with checksums
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp "$(ls "$BUNDLE_DIR"/dmg/*.dmg | head -1)" out/NamozWidget-macOS.dmg
+          # ditto keeps the bundle's symlinks, permissions and signature intact
+          ditto -c -k --sequesterRsrc --keepParent "$BUNDLE_DIR/macos/NamozWidget.app" out/NamozWidget.app.zip
+          (cd out && shasum -a 256 NamozWidget-macOS.dmg NamozWidget.app.zip > SHA256SUMS.txt)
+          cat out/SHA256SUMS.txt
+          ls -la out
+          {
+            echo "### NamozWidget for macOS — ${{ matrix.label }} (${{ matrix.arch }})"
+            echo "| File | Size | SHA-256 |"
+            echo "|---|---|---|"
+            while read -r sum name; do echo "| $name | $(du -h "out/$name" | cut -f1) | \`$sum\` |"; done < out/SHA256SUMS.txt
+            echo ""
+            echo "Signing: $SIGNING"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Upload right after packaging so the installer is downloadable even if
+      # a smoke test below fails (the job still turns red in that case).
+      - name: Upload ${{ matrix.artifact }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            out/NamozWidget-macOS.dmg
+            out/NamozWidget.app.zip
+            out/SHA256SUMS.txt
+          if-no-files-found: error
+
+      # ---- Smoke tests on a real Mac ----
+      - name: Smoke test - install from DMG
+        run: |
+          set -euo pipefail
+          MNT="$(mktemp -d)"
+          hdiutil attach out/NamozWidget-macOS.dmg -nobrowse -readonly -mountpoint "$MNT"
+          [ -L "$MNT/Applications" ] && echo "DMG has an Applications shortcut" || echo "::warning::DMG has no Applications shortcut"
+          cp -R "$MNT/NamozWidget.app" /Applications/
+          hdiutil detach "$MNT"
+          [ -x /Applications/NamozWidget.app/Contents/MacOS/NamozWidget ]
+          echo "Installed to /Applications/NamozWidget.app"
+
+      - name: Smoke test - launch, prayer schedule, login item, single instance
+        run: |
+          set -uo pipefail
+          LOG="$HOME/Library/Logs/$APP_ID/namoz-widget.log"
+          SETTINGS="$HOME/Library/Application Support/$APP_ID/settings.json"
+          fail() { echo "::error::$1"; exit 1; }
+          open /Applications/NamozWidget.app
+          ready=0
+          for _ in $(seq 1 45); do
+            sleep 2
+            if [ -f "$LOG" ] && grep -q "Prayer schedule ready" "$LOG"; then ready=1; break; fi
+          done
+          sleep 3
+          echo "----- app log -----"; cat "$LOG" 2>/dev/null || echo "(no log)"
+          COUNT=$(pgrep -x NamozWidget | wc -l | tr -d ' ')
+          [ "$COUNT" = "1" ] || fail "expected 1 running NamozWidget process, found $COUNT"
+          ps -o pid,command -p "$(pgrep -x NamozWidget)"
+          grep -q "Namoz Widget .* starting" "$LOG" || fail "startup line missing from log"
+          [ "$ready" = "1" ] || fail "prayer schedule was not built within 90 s"
+          grep -q "autostart enabled for the current user" "$LOG" || fail "login item / LaunchAgent was not registered"
+          if grep -q "autostart enabled for the current user (LaunchAgent)" "$LOG"; then
+            PLIST="$HOME/Library/LaunchAgents/NamozWidget.plist"
+            [ -f "$PLIST" ] || fail "LaunchAgent plist missing"
+            plutil -lint "$PLIST"; cat "$PLIST"
+          else
+            echo "Login item registered via SMAppService"
+          fi
+          [ -f "$SETTINGS" ] || fail "settings were not saved"
+          echo "----- settings.json -----"; cat "$SETTINGS"
+
+          # Single instance: starting the binary again must exit and keep one process
+          /Applications/NamozWidget.app/Contents/MacOS/NamozWidget &
+          SECOND=$!
+          for _ in $(seq 1 20); do kill -0 $SECOND 2>/dev/null || break; sleep 1; done
+          if kill -0 $SECOND 2>/dev/null; then kill $SECOND; fail "second instance did not exit"; fi
+          sleep 2
+          COUNT=$(pgrep -x NamozWidget | wc -l | tr -d ' ')
+          [ "$COUNT" = "1" ] || fail "single-instance check failed: $COUNT processes"
+          echo "Single instance OK"
+
+      - name: Smoke test - screenshot (evidence only)
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p smoke
+          screencapture -x smoke/desktop.png || echo "screencapture unavailable on this runner"
+
+      - name: Smoke test - settings persist after restart
+        run: |
+          set -uo pipefail
+          LOG="$HOME/Library/Logs/$APP_ID/namoz-widget.log"
+          fail() { echo "::error::$1"; exit 1; }
+          pkill -x NamozWidget; sleep 3
+          if pgrep -x NamozWidget; then fail "app did not quit"; fi
+          STARTS=$(grep -c "starting" "$LOG")
+          open /Applications/NamozWidget.app
+          for _ in $(seq 1 30); do sleep 2; [ "$(grep -c 'Prayer schedule ready' "$LOG")" -ge 2 ] && break; done
+          [ "$(grep -c 'starting' "$LOG")" -gt "$STARTS" ] || fail "app did not restart"
+          [ "$(grep -c 'Prayer schedule ready' "$LOG")" -ge 2 ] || fail "schedule not rebuilt after restart"
+          # The first-run line must appear exactly once: saved settings were reused.
+          [ "$(grep -c 'first run: applying defaults' "$LOG")" = "1" ] || fail "settings were not persisted across restart"
+          tail -n 8 "$LOG"
+          echo "Settings persisted across restart"
+
+      - name: Stop app and collect log
+        if: always()
+        run: |
+          pkill -x NamozWidget || true
+          mkdir -p smoke
+          cp "$HOME/Library/Logs/$APP_ID/namoz-widget.log" smoke/ 2>/dev/null || true
+
+      - name: Upload smoke-test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-test-macos-${{ matrix.arch }}
+          path: smoke/
+          if-no-files-found: ignore
